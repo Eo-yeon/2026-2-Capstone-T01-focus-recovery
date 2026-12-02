@@ -12,7 +12,7 @@ class V18MigrationTest {
   var ds=new SingleConnectionDataSource(url,"sa","",true);var jdbc=new JdbcTemplate(ds);
   var before=new LinkedHashMap<String,List<Map<String,Object>>>();
   for(String table:List.of("participant","access_credential","consent_record","work_session","page_visit","collection_release","collection_plan"))before.put(table,new V2MigrationTest().normalize(jdbc.queryForList("SELECT * FROM "+table)));
-  var flyway=Flyway.configure().dataSource(ds).load();assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
+  var flyway=Flyway.configure().dataSource(ds).target("18").load();assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
   before.forEach((table,rows)->assertThat(new V2MigrationTest().normalize(jdbc.queryForList("SELECT * FROM "+table))).containsExactlyInAnyOrderElementsOf(rows));
   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM collection_local_owner",Integer.class)).isZero();
   assertThat(flyway.migrate().migrationsExecuted).isZero();flyway.validate();ds.destroy();

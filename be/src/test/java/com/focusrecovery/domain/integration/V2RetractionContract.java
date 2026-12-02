@@ -103,6 +103,19 @@ abstract class V2RetractionContract extends V2IntegrationContract {
         assertThat(retractionWork.completion(job).missing()).contains("BACKUPS", "EXPORT_COPIES", "TRAINED_ARTIFACTS", "CLIENT_LOCAL_COPIES");
         postBody(body, 200);
     }
+    @Test void recoveredCompositionHistoryDoesNotBlockRetractionScrubOrQuarantine() throws Exception {
+        UUID first = append(1); append(2); append(3); UUID job = prepare(); failRound(job); recoverAsOperator(job);
+        var body = retractBody(first); postBody(body, 202);
+        var target = new RetractionTargetId(UUID.fromString(body.path("retractionId").asString()), "BE_PAYLOADS", session.toString());
+        retractionDispatcher.run(target);
+        assertThat(targetRows.findById(target).orElseThrow().getProcessingStatus()).isEqualTo("VERIFIED");
+        assertThat(jdbc.queryForObject("SELECT input_snapshot FROM compose_request WHERE compose_request_id=?", String.class, job.toString())).isIn("{}", "\"{}\""); // H2 returns JSON columns quoted
+        assertThat(sessionRows.findById(session).orElseThrow().isQuarantined()).isTrue();
+        // History keeps only codes/counts/operator evidence and survives the scrub; the quarantined session composes nothing.
+        assertThat(recoveries(job)).isEqualTo(1);
+        dispatcher.runComposition(session, job); assertThat(windows()).isEmpty();
+        assertThat(recoveries(job)).isEqualTo(1);
+    }
     @Test void concurrentApiRequestsCreateOneJobAndTombstone() throws Exception {
         var body = retractBody(UUID.randomUUID()); var pool = Executors.newFixedThreadPool(2);
         try {
