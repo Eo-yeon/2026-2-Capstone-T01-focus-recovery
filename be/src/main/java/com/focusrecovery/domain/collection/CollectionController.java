@@ -24,6 +24,7 @@ public class CollectionController {
     @PostMapping("/admin/participants/{participant}/credentials") public CollectionAdministration.IssuedCredential issue(@PathVariable UUID participant,@RequestBody CollectionAdministration.Issue input){return admin.issue(participant,input);}
     public record Evidence(String evidenceRef) {}
     @PostMapping("/admin/credentials/{hash}/revoke") @ResponseStatus(HttpStatus.NO_CONTENT) public void revoke(@PathVariable String hash,@RequestBody Evidence input){admin.revoke(hash,input.evidenceRef());}
+    @PostMapping("/admin/sessions/{session}/compose-requests/{request}/recover") public com.focusrecovery.domain.composition.service.CompositionService.Recovery recoverComposition(@PathVariable UUID session,@PathVariable UUID request,@RequestBody Evidence input){return admin.recoverComposition(session,request,input.evidenceRef());}
     @GetMapping("/admin/audit") public List<Map<String,Object>> audit(){return admin.auditLog();}
     @PostMapping("/admin/plan/initialize") public CollectionPlanService.Plan initialize(){return plan.initialize();}
     @GetMapping("/admin/plan") public CollectionPlanService.Plan plan(){return plan.read();}

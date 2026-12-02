@@ -56,6 +56,10 @@ public class ComposeRequest implements Persistable<UUID> {
 	private String errorCode;
 	@Column(name = "next_attempt_at", columnDefinition = "DATETIME(3)")
 	private Instant nextAttemptAt;
+	// Cumulative claim ceiling: each explicit operator recovery grants one more bounded round.
+	@Column(name = "attempt_limit", columnDefinition = "INT", nullable = false, updatable = true)
+	private int attemptLimit;
+	public static final int CLAIMS_PER_ROUND = 3;
 	public Instant getNextAttemptAt() { return nextAttemptAt; }
 	@Transient private boolean isNew = true;
 	protected ComposeRequest() {}
@@ -80,6 +84,7 @@ public class ComposeRequest implements Persistable<UUID> {
 	public Instant getLeaseUntil() { return leaseUntil; }
 	public int getAttempts() { return attempts; }
 	public String getErrorCode() { return errorCode; }
+	public int getAttemptLimit() { return attemptLimit; }
 
 	public static ComposeRequest pending(UUID id, UUID sessionId, int after, int through, long revision,
 		String fingerprint, String snapshot, Instant now) {
@@ -88,6 +93,7 @@ public class ComposeRequest implements Persistable<UUID> {
 		job.afterSequence = after; job.composedThroughSequence = through; job.privacyRevision = revision;
 		job.inputFingerprint = fingerprint; job.inputSnapshot = snapshot;
 		job.processingStatus = "PENDING"; job.requestedAt = now; job.nextAttemptAt = now;
+		job.attemptLimit = CLAIMS_PER_ROUND;
 		return job;
 	}
 	public UUID claim(Instant now, java.time.Duration lease) {
@@ -103,9 +109,14 @@ public class ComposeRequest implements Persistable<UUID> {
 	}
 	public void recover(Instant now) { retry(now, "COMPOSE_INTERRUPTED"); }
 	public void deferUntil(Instant time) { nextAttemptAt = time; }
+	// Same ID, snapshot and fingerprint; attempts and the last error code are kept.
+	public void reopen(Instant now) {
+		processingStatus = "PENDING"; activeSessionId = sessionId; nextAttemptAt = now; completedAt = null;
+		attemptLimit = attempts + CLAIMS_PER_ROUND;
+	}
 	public void retry(Instant now, String error) {
 		claimToken = null; leaseUntil = null;
-		if (attempts >= 3) terminal("FAILED", error, now);
+		if (attempts >= attemptLimit) terminal("FAILED", error, now);
 		else { processingStatus = "PENDING"; errorCode = error; }
 	}
 }

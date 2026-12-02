@@ -23,11 +23,13 @@ def main():
     parser.add_argument('--credential-file', type=Path, required=True)
     parser.add_argument('--synthetic-loopback', action='store_true')
     parser.add_argument('--ca-file', help='Explicit trusted local certificate; TLS verification stays enabled')
-    parser.add_argument('command', choices=['init', 'plan', 'save-plan', 'progress', 'enroll', 'issue', 'revoke', 'review', 'audit'])
+    parser.add_argument('command', choices=['init', 'plan', 'save-plan', 'progress', 'enroll', 'issue', 'revoke', 'review', 'audit', 'recover-composition'])
     parser.add_argument('--input', type=Path)
     parser.add_argument('--participant')
     parser.add_argument('--credential-id')
     parser.add_argument('--attempt')
+    parser.add_argument('--session')
+    parser.add_argument('--compose-request')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     u = urllib.parse.urlsplit(args.server)
@@ -45,10 +47,13 @@ def main():
         'issue': ('POST', f'/participants/{args.participant}/credentials'),
         'revoke': ('POST', f'/credentials/{args.credential_id}/revoke'),
         'review': ('POST', f'/attempts/{args.attempt}/review'), 'audit': ('GET', '/audit'),
+        'recover-composition': ('POST', f'/sessions/{args.session}/compose-requests/{args.compose_request}/recover'),
     }
-    if args.command in ['save-plan', 'enroll', 'issue', 'revoke', 'review'] and body is None:
+    if args.command in ['save-plan', 'enroll', 'issue', 'revoke', 'review', 'recover-composition'] and body is None:
         parser.error('--input JSON file required')
-    for key in [args.participant, args.credential_id, args.attempt]:
+    if args.command == 'recover-composition' and not (args.session and args.compose_request):
+        parser.error('recover-composition requires --session and --compose-request')
+    for key in [args.participant, args.credential_id, args.attempt, args.session, args.compose_request]:
         if key is not None and not all(c in 'abcdef0123456789-' for c in key):
             parser.error('Invalid resource identifier')
     method, path = route[args.command]
