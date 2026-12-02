@@ -100,6 +100,9 @@ class DriftClassifier:
         # XGBoost는 0부터 연속된 정수 라벨이 필요하므로 학습 데이터에 있는 클래스 기준으로 인코딩합니다.
         encoded = np.array([classes.index(label) for label in y])
         self.model = self._create_model(self.model_type)
+        if self.model_type == 'xgboost' and len(classes) == 2:
+            # multi:softprob는 클래스가 2개일 때 학습되지 않으므로 이진 목적함수로 바꿉니다.
+            self.model.set_params(objective="binary:logistic", eval_metric="logloss")
         self.model.fit(np.asarray(X, dtype=float), encoded)
         self.classes_ = classes
         self.n_features = np.asarray(X).shape[1]

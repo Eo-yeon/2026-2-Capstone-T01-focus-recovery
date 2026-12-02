@@ -168,6 +168,7 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     drift_recall = recall_score(y_true, y_pred, labels=["DRIFT"], average=None, zero_division=0)[0]
     return {
         "n": int(len(y_true)),
+        "accuracy": float(np.mean(np.asarray(y_true) == np.asarray(y_pred))),
         "macroF1": macro_f1(y_true, y_pred),
         "f1PerClass": {label: float(score) for label, score in zip(LABELS, per_class)},
         "driftRecall": float(drift_recall),
