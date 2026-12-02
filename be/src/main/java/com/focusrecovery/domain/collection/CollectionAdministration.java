@@ -15,9 +15,11 @@ public class CollectionAdministration {
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final boolean enabled;
+    private final com.focusrecovery.domain.composition.service.CompositionService compositions;
     public CollectionAdministration(JdbcTemplate jdbc, Clock clock,
-        @Value("${focus-recovery.collection.administration-enabled:false}") boolean enabled) {
-        this.jdbc=jdbc; this.clock=clock; this.enabled=enabled;
+        @Value("${focus-recovery.collection.administration-enabled:false}") boolean enabled,
+        com.focusrecovery.domain.composition.service.CompositionService compositions) {
+        this.jdbc=jdbc; this.clock=clock; this.enabled=enabled; this.compositions=compositions;
     }
     public UUID requireOperator() {
         var actor=AuthenticatedParticipant.required();
@@ -31,6 +33,16 @@ public class CollectionAdministration {
     static String reference(String value) {
         if(value==null || !value.matches("[A-Za-z0-9][A-Za-z0-9:/._#-]{0,254}")) throw new InvalidRequestException("민감 원문 없는 증거 식별자가 필요합니다.");
         return value;
+    }
+    // Audited in the same transaction, so a refused recovery leaves no audit row.
+    @Transactional public com.focusrecovery.domain.composition.service.CompositionService.Recovery recoverComposition(UUID session,UUID request,String evidenceRef) {
+        UUID operator=requireOperator();
+        audit("RECOVER_COMPOSITION",request.toString(),evidenceRef);
+        // The operator is not the session owner: run with the dispatcher's background checks (consent, quarantine, site scope).
+        var principal=AuthenticatedParticipant.current();
+        AuthenticatedParticipant.clear();
+        try { return compositions.recoverFailed(session,request,operator,evidenceRef); }
+        finally { AuthenticatedParticipant.bind(principal); }
     }
     public record Enrollment(String identityReferenceHash,String evidenceRef) {}
     @Transactional public Map<String,Object> enroll(Enrollment input) {

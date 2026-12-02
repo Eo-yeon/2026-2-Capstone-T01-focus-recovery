@@ -80,6 +80,7 @@ abstract class V2IntegrationContract {
 	@Autowired JdbcTemplate jdbc;
 	@Autowired TransactionTemplate tx;
 	@Autowired MockMvc mvc;
+	@Autowired com.focusrecovery.domain.collection.CollectionAdministration admin;
 	UUID session;
 	@BeforeEach void init() { AI.reset(); clock.resume(); session = sessions.create("합성 공개 문서 비교하기", null, "2.0").sessionId(); }
 	CreatePageVisitRequest request(UUID id, int sequence, long duration) {
@@ -294,6 +295,129 @@ abstract class V2IntegrationContract {
 		compose.recover(session, job); var next = compose.claim(session, job);
 		assertThat(next.input()).isEqualTo(old.input()); assertThat(next.token()).isNotEqualTo(old.token());
 		code(() -> compose.complete(session, job, old.token(), client.compose(old.input())), "COMPOSE_CLAIM_LOST");
+	}
+	// --- Window composition recovery (#131) ---
+	static final String OPERATOR_TOKEN = "synthetic-only-operator-credential-131-0123456789abcdef";
+	UUID operator() {
+		UUID id = UUID.nameUUIDFromBytes("synthetic-operator-131".getBytes()); String hash = com.focusrecovery.domain.identity.AuthenticationService.digest(OPERATOR_TOKEN);
+		if (jdbc.queryForObject("SELECT COUNT(*) FROM participant WHERE participant_id=?", Integer.class, id.toString()) == 0) {
+			jdbc.update("INSERT INTO participant(participant_id,identity_reference_hash,status,created_at) VALUES(?,?,'ACTIVE',?)", id.toString(), com.focusrecovery.domain.identity.AuthenticationService.digest("synthetic-operator-131"), java.sql.Timestamp.from(Instant.EPOCH));
+			jdbc.update("INSERT INTO access_credential(token_hash,participant_id,expires_at) VALUES(?,?,?)", hash, id.toString(), java.sql.Timestamp.from(Instant.parse("2099-01-01T00:00:00Z")));
+			jdbc.update("INSERT INTO collection_operator VALUES(?,'synthetic-authority-131',?,NULL)", id.toString(), java.sql.Timestamp.from(Instant.EPOCH));
+		}
+		return id;
+	}
+	CompositionService.Recovery recoverAsOperator(UUID job) {
+		UUID id = operator();
+		com.focusrecovery.domain.identity.AuthenticatedParticipant.bind(new com.focusrecovery.domain.identity.AuthenticatedParticipant(id, com.focusrecovery.domain.identity.AuthenticationService.digest(OPERATOR_TOKEN), Instant.parse("2099-01-01T00:00:00Z")));
+		try { return admin.recoverComposition(session, job, "synthetic-ticket-131"); }
+		finally { com.focusrecovery.support.SyntheticIdentities.bind(); }
+	}
+	com.focusrecovery.domain.composition.entity.ComposeRequest job(UUID id) { return composeRows.findById(id).orElseThrow(); }
+	// Drives one full automatic round against a failing AI; backoff is skipped by moving next_attempt_at.
+	void failRound(UUID job) {
+		AI.handler = (path, body) -> new MockV2AiServer.Reply(503, "{\"code\":\"AI_NOT_READY\"}");
+		while (job(job).getProcessingStatus().equals("PENDING")) {
+			jdbc.update("update compose_request set next_attempt_at=? where compose_request_id=?", java.sql.Timestamp.from(Instant.EPOCH), job.toString());
+			dispatcher.runComposition(session, job);
+		}
+		assertThat(job(job).getProcessingStatus()).isEqualTo("FAILED");
+	}
+	int recoveries(UUID job) { return jdbc.queryForObject("SELECT COUNT(*) FROM compose_recovery WHERE compose_request_id=?", Integer.class, job.toString()); }
+	@Test void explicitRecoveryKeepsIdentityAndHistoryThenCompletesAndResumesFollowingVisits() throws Exception {
+		append(1); append(2); append(3); UUID job = prepare();
+		var before = job(job); failRound(job);
+		assertThat(job(job).getAttempts()).isEqualTo(3); assertThat(job(job).getErrorCode()).isEqualTo("AI_NOT_READY");
+		// Without an explicit recovery the session stays stalled, as before.
+		compose.prepareDirty(session); assertThat(composeRows.findBySessionId(session)).hasSize(1);
+		assertThat(compose.claim(session, job)).isNull(); assertThat(windows()).isEmpty();
+
+		AI.reset(); operator();
+		mvc.perform(post("/api/collection/admin/sessions/" + session + "/compose-requests/" + job + "/recover")
+				.header("Authorization", "Bearer " + OPERATOR_TOKEN).contentType(MediaType.APPLICATION_JSON).content("{\"evidenceRef\":\"synthetic-ticket-131\"}"))
+			.andExpect(status().isOk()).andExpect(jsonPath("$.recoveryNumber").value(1)).andExpect(jsonPath("$.attempts").value(3)).andExpect(jsonPath("$.attemptLimit").value(6));
+		com.focusrecovery.support.SyntheticIdentities.bind();
+		var reopened = job(job);
+		assertThat(reopened.getProcessingStatus()).isEqualTo("PENDING"); assertThat(reopened.getComposeRequestId()).isEqualTo(job);
+		assertThat(reopened.getInputSnapshot()).isEqualTo(before.getInputSnapshot()); assertThat(reopened.getInputFingerprint()).isEqualTo(before.getInputFingerprint());
+		assertThat(reopened.getAttempts()).isEqualTo(3);
+		var history = jdbc.queryForMap("SELECT failed_error_code, failed_attempts, operator_id, evidence_ref FROM compose_recovery WHERE compose_request_id=?", job.toString());
+		assertThat(history.get("failed_error_code")).isEqualTo("AI_NOT_READY"); assertThat(((Number) history.get("failed_attempts")).intValue()).isEqualTo(3);
+		assertThat(history.get("evidence_ref")).isEqualTo("synthetic-ticket-131");
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM collection_audit WHERE action='RECOVER_COMPOSITION' AND target_id=?", Integer.class, job.toString())).isEqualTo(1);
+
+		dispatcher.runComposition(session, job);
+		assertThat(job(job).getProcessingStatus()).isEqualTo("COMPLETED"); assertThat(job(job).getAttempts()).isEqualTo(4);
+		assertThat(windows()).hasSize(1); assertThat(sessionRows.findById(session).orElseThrow().getComposedThroughSequence()).isEqualTo(3);
+		// Following visits resume through the normal automatic path.
+		UUID fourth = append(4); compose.prepareDirty(session);
+		var next = composeRows.findBySessionId(session).stream().filter(j -> !j.getComposeRequestId().equals(job)).findFirst().orElseThrow();
+		dispatcher.runComposition(session, next.getComposeRequestId());
+		assertThat(windows()).hasSize(2); assertThat(windows().getLast().getVisitIds().getLast()).isEqualTo(fourth);
+		assertThat(sessionRows.findById(session).orElseThrow().getComposedThroughSequence()).isEqualTo(4);
+	}
+	@Test void recoveredRoundsStayBoundedAndRecoveriesExhaust() {
+		append(1); append(2); append(3); UUID job = prepare(); failRound(job);
+		for (int round = 1; round <= CompositionService.MAX_RECOVERIES; round++) {
+			var recovery = recoverAsOperator(job);
+			assertThat(recovery.recoveryNumber()).isEqualTo(round); assertThat(recovery.attemptLimit()).isEqualTo(3 * (round + 1));
+			failRound(job);
+			assertThat(job(job).getAttempts()).isEqualTo(3 * (round + 1));
+			// A FAILED request is never picked up again automatically.
+			compose.prepareDirty(session); assertThat(composeRows.findBySessionId(session)).hasSize(1); assertThat(compose.claim(session, job)).isNull();
+		}
+		code(() -> recoverAsOperator(job), "COMPOSE_RECOVERY_EXHAUSTED");
+		assertThat(recoveries(job)).isEqualTo(3); assertThat(job(job).getProcessingStatus()).isEqualTo("FAILED");
+		// The refused recovery rolled back its audit row.
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM collection_audit WHERE action='RECOVER_COMPOSITION' AND target_id=?", Integer.class, job.toString())).isEqualTo(3);
+		assertThat(windows()).isEmpty();
+	}
+	@Test void concurrentRecoveryAndLateResponsesCannotDuplicateOrOverwrite() throws Exception {
+		append(1); append(2); append(3); UUID job = prepare();
+		AI.handler = (path, body) -> new MockV2AiServer.Reply(503, "{\"code\":\"AI_NOT_READY\"}");
+		for (int i = 0; i < 2; i++) {
+			jdbc.update("update compose_request set next_attempt_at=? where compose_request_id=?", java.sql.Timestamp.from(Instant.EPOCH), job.toString());
+			dispatcher.runComposition(session, job);
+		}
+		jdbc.update("update compose_request set next_attempt_at=? where compose_request_id=?", java.sql.Timestamp.from(Instant.EPOCH), job.toString());
+		var stale = compose.claim(session, job); // third attempt; its response will arrive late
+		compose.retryWithBackoff(session, job, stale.token(), "AI_UNAVAILABLE");
+		assertThat(job(job).getProcessingStatus()).isEqualTo("FAILED");
+
+		var start = new CountDownLatch(1); var pool = Executors.newFixedThreadPool(2);
+		List<Future<String>> results = new ArrayList<>();
+		for (int i = 0; i < 2; i++) results.add(pool.submit(() -> {
+			start.await();
+			try { recoverAsOperator(job); return "OK"; } catch (ConflictException e) { return e.getCode(); }
+			finally { com.focusrecovery.domain.identity.AuthenticatedParticipant.clear(); }
+		}));
+		start.countDown(); List<String> outcomes = new ArrayList<>(); for (var f : results) outcomes.add(f.get(30, TimeUnit.SECONDS)); pool.shutdown();
+		assertThat(outcomes).containsExactlyInAnyOrder("OK", "COMPOSE_NOT_FAILED");
+		assertThat(recoveries(job)).isEqualTo(1);
+
+		AI.reset();
+		var fresh = compose.claim(session, job); var output = client.compose(fresh.input());
+		code(() -> compose.complete(session, job, stale.token(), output), "COMPOSE_CLAIM_LOST");
+		compose.complete(session, job, fresh.token(), output);
+		assertThat(windows()).hasSize(1);
+		// A late duplicate of the same response replays the receipt without new windows; a different one is rejected.
+		compose.complete(session, job, stale.token(), output);
+		assertThat(windows()).hasSize(1);
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM analysis_result r JOIN analysis_window w ON w.window_id=r.window_id WHERE w.session_id=?", Integer.class, session.toString())).isEqualTo(1);
+		code(() -> recoverAsOperator(job), "COMPOSE_NOT_FAILED");
+	}
+	@Test void recoveryRefusesContractFailuresPrivacyAndNonOperators() {
+		append(1); append(2); append(3); UUID job = prepare();
+		var claim = compose.claim(session, job); compose.fail(session, job, claim.token(), "AI_INVALID_RESPONSE");
+		code(() -> recoverAsOperator(job), "COMPOSE_NOT_RECOVERABLE");
+		assertThatThrownBy(() -> admin.recoverComposition(session, job, "synthetic-ticket-131")).isInstanceOf(com.focusrecovery.domain.identity.AccessDenied.class);
+		assertThat(recoveries(job)).isZero();
+
+		session = sessions.create("합성 공개 문서 비교하기", null, "2.0").sessionId();
+		append(1); append(2); append(3); UUID other = prepare(); failRound(other);
+		jdbc.update("UPDATE work_session SET privacy_status='QUARANTINED' WHERE session_id=?", session.toString());
+		code(() -> recoverAsOperator(other), "PRIVACY_RETRACTED");
+		assertThat(recoveries(other)).isZero(); assertThat(job(other).getProcessingStatus()).isEqualTo("FAILED");
 	}
 	@Test void boundedCompositionBackoffRetainsSnapshotAndDoesNotAdvanceCursor() {
 		append(1); UUID job = prepare(); String frozen = composeRows.findById(job).orElseThrow().getInputSnapshot();

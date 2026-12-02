@@ -48,11 +48,18 @@ public class CompositionService {
 	private final Clock clock;
 	private final com.focusrecovery.domain.alert.service.V2AlertService alerts;
 	private final com.focusrecovery.domain.analysis.service.V2DispatchProperties dispatch;
+	private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+	// Only communication/readiness failures are recoverable; input, contract and privacy failures stay FAILED.
+	static final java.util.Set<String> RECOVERABLE = java.util.Set.of("AI_TIMEOUT", "AI_UNAVAILABLE", "AI_NOT_READY",
+		"COMPOSE_IN_PROGRESS", "AI_COMPOSITION_FAILED", "COMPOSE_INTERRUPTED");
+	public static final int MAX_RECOVERIES = 3;
+	public record Recovery(UUID composeRequestId, UUID sessionId, int recoveryNumber, int attempts, int attemptLimit) {}
 
 	public CompositionService(WorkSessionRepository sessions, PageVisitRepository visits, ComposeRequestRepository jobs,
 		AnalysisWindowRepository windows, AnalysisResultRepository analyses, AnalysisOutboxRepository outbox,
-		V2StorageGate gate, CanonicalJson json, JsonMapper mapper, Clock clock, com.focusrecovery.domain.analysis.service.V2DispatchProperties dispatch, com.focusrecovery.domain.alert.service.V2AlertService alerts) {
-		this.dispatch = dispatch; this.alerts = alerts; this.sessions = sessions; this.visits = visits; this.jobs = jobs; this.windows = windows;
+		V2StorageGate gate, CanonicalJson json, JsonMapper mapper, Clock clock, com.focusrecovery.domain.analysis.service.V2DispatchProperties dispatch, com.focusrecovery.domain.alert.service.V2AlertService alerts,
+		org.springframework.jdbc.core.JdbcTemplate jdbc) {
+		this.jdbc = jdbc; this.dispatch = dispatch; this.alerts = alerts; this.sessions = sessions; this.visits = visits; this.jobs = jobs; this.windows = windows;
 		this.analyses = analyses; this.outbox = outbox; this.gate = gate; this.json = json; this.mapper = mapper; this.clock = clock;
 	}
 
@@ -176,8 +183,8 @@ public class CompositionService {
 		job.terminal("FAILED", code, now());
 	}
 
-	// dirty is already durable on the session. A failed frozen prefix needs explicit investigation,
-	// rather than minting unbounded new IDs and bypassing the three-claim limit.
+	// dirty is already durable on the session. A failed frozen prefix needs explicit investigation and
+	// operator recovery (recoverFailed), rather than minting unbounded new IDs and bypassing the claim limit.
 	@Transactional
 	public void prepareDirty(UUID sessionId) {
 		WorkSession session = session(sessionId);
@@ -186,6 +193,30 @@ public class CompositionService {
 		if (previous.isPresent() && previous.get().getAfterSequence() == session.getComposedThroughSequence()
 			&& previous.get().getProcessingStatus().equals("FAILED")) return;
 		prepareNext(sessionId, UUID.randomUUID());
+	}
+
+	// Explicit operator recovery of the request blocking the session cursor. The session row lock serializes
+	// concurrent recoveries; the old claim token stays void, so late responses are rejected as COMPOSE_CLAIM_LOST.
+	@Transactional
+	public Recovery recoverFailed(UUID sessionId, UUID requestId, UUID operatorId, String evidenceRef) {
+		WorkSession session = session(sessionId);
+		// Current reads under the session lock: the caller's audit transaction may already hold an older MySQL snapshot.
+		var rows = jobs.findForUpdateBySessionId(sessionId);
+		ComposeRequest job = rows.stream().filter(j -> j.getComposeRequestId().equals(requestId)).findFirst()
+			.orElseThrow(() -> conflict("COMPOSE_INPUT_MISMATCH"));
+		if (!job.getProcessingStatus().equals("FAILED")) throw conflict("COMPOSE_NOT_FAILED");
+		if (!RECOVERABLE.contains(job.getErrorCode())) throw conflict("COMPOSE_NOT_RECOVERABLE");
+		if (job.getPrivacyRevision() != session.getPrivacyRevision()) throw conflict("COMPOSE_INPUT_MISMATCH");
+		if (job.getAfterSequence() != session.getComposedThroughSequence() || rows.stream().anyMatch(j -> j.getRequestedAt().isAfter(job.getRequestedAt())))
+			throw conflict("COMPOSE_CURSOR_CONFLICT");
+		if (rows.stream().anyMatch(j -> sessionId.equals(j.getActiveSessionId()))) throw conflict("COMPOSE_IN_PROGRESS");
+		int number = jdbc.queryForList("SELECT recovery_number FROM compose_recovery WHERE compose_request_id=? FOR UPDATE", Integer.class, requestId.toString()).size() + 1;
+		if (number > MAX_RECOVERIES) throw conflict("COMPOSE_RECOVERY_EXHAUSTED");
+		jdbc.update("INSERT INTO compose_recovery(compose_request_id,recovery_number,failed_error_code,failed_attempts,failed_at,recovered_at,operator_id,evidence_ref) VALUES(?,?,?,?,?,?,?,?)",
+			requestId.toString(), number, job.getErrorCode(), job.getAttempts(),
+			job.getCompletedAt() == null ? null : java.sql.Timestamp.from(job.getCompletedAt()), java.sql.Timestamp.from(now()), operatorId.toString(), evidenceRef);
+		job.reopen(now()); jobs.saveAndFlush(job);
+		return new Recovery(requestId, sessionId, number, job.getAttempts(), job.getAttemptLimit());
 	}
 
 	@Transactional
