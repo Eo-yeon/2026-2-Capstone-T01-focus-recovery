@@ -17,7 +17,7 @@ import tools.jackson.databind.json.JsonMapper;
 class V2AiClientTest {
 	MockV2AiServer ai;
 	V2AiClient client(String url, Duration timeout, String... profiles) {
-		var settings = new V2DispatchProperties(false, timeout, timeout.plusSeconds(2), Duration.ZERO, Duration.ofMillis(10), 1, 1);
+		var settings = new V2DispatchProperties(false, timeout, timeout.plusSeconds(2), Duration.ZERO, Duration.ofMillis(10), 1, 1, 1, Duration.ofMillis(10));
 		var environment = new org.springframework.mock.env.MockEnvironment(); environment.setActiveProfiles(profiles);
 		return new V2AiClient(new AiProperties(URI.create(url), Duration.ofMillis(100), Duration.ofSeconds(10), 0.001), settings, JsonMapper.builder().findAndAddModules().build(), environment, "synthetic-internal-service-token-95-0123456789");
 	}
@@ -50,8 +50,11 @@ class V2AiClientTest {
 		assertThatThrownBy(() -> client(ai.url(), Duration.ofSeconds(1)).compose(input())).isInstanceOf(V2AiException.class).extracting("code").isEqualTo("AI_INVALID_RESPONSE");
 	}
 	@Test void unsafeLeaseConfigurationCannotStart() {
-		assertThatThrownBy(() -> new V2DispatchProperties(true, Duration.ofSeconds(60), Duration.ofSeconds(60), Duration.ZERO, Duration.ofSeconds(1), 2, 1)).isInstanceOf(IllegalArgumentException.class);
-		for (int bad : new int[]{0, 3}) assertThatThrownBy(() -> new V2DispatchProperties(true, Duration.ofSeconds(60), Duration.ofSeconds(90), Duration.ZERO, Duration.ofSeconds(1), 2, bad)).isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new V2DispatchProperties(true, Duration.ofSeconds(60), Duration.ofSeconds(60), Duration.ZERO, Duration.ofSeconds(1), 2, 1, 1, Duration.ofSeconds(1))).isInstanceOf(IllegalArgumentException.class);
+		for (int bad : new int[]{0, 3}) assertThatThrownBy(() -> new V2DispatchProperties(true, Duration.ofSeconds(60), Duration.ofSeconds(90), Duration.ZERO, Duration.ofSeconds(1), 2, bad, 1, Duration.ofSeconds(1))).isInstanceOf(IllegalArgumentException.class);
+		// Retry attempts are bounded, and one response wait plus one retry interval must fit inside the renewed lease.
+		for (int bad : new int[]{0, 11}) assertThatThrownBy(() -> new V2DispatchProperties(true, Duration.ofSeconds(60), Duration.ofSeconds(90), Duration.ZERO, Duration.ofSeconds(1), 2, 1, bad, Duration.ofSeconds(1))).isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new V2DispatchProperties(true, Duration.ofSeconds(60), Duration.ofSeconds(90), Duration.ZERO, Duration.ofSeconds(1), 2, 1, 4, Duration.ofSeconds(30))).isInstanceOf(IllegalArgumentException.class);
 	}
 	@Test void v1PayloadCannotBeSentThroughV2Client() {
 		var bad = new Composition.Input(1, UUID.randomUUID(), UUID.randomUUID(), 0, "a".repeat(64), input().visits());

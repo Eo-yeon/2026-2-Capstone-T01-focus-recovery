@@ -85,15 +85,17 @@ def test_embedding_exception_no_labels(client, monkeypatch):
     assert service.model.context.calls == []
 
 
-def test_soft_inference_and_queue_timeout(client, monkeypatch):
+def test_soft_inference_and_busy_slot(client, monkeypatch):
     import v2.model as module
     http, service = client
-    service.model.timeout_seconds = 0.01
     service.inference_lock.acquire()
-    try:
-        failure(http.post(ANALYZE, json=analysis_request()), 500, "AI_ANALYSIS_FAILED")
+    try:  # No waiting queue: a busy slot is refused at once and is not recorded as an analysis outcome.
+        failure(http.post(ANALYZE, json=analysis_request()), 503, "AI_NOT_READY")
+        assert service.model.context.calls == []
     finally:
         service.inference_lock.release()
+    assert http.post(ANALYZE, json=analysis_request()).status_code == 200
+    service.model.timeout_seconds = 0.01
     clock = iter([0, 0, 1])
     monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
     with pytest.raises(V2Error, match="AI_ANALYSIS_FAILED"):
@@ -303,3 +305,55 @@ def test_gpu_cache_released_after_every_generation(client, monkeypatch):
     service.model.context.outputs = ["not-json", RuntimeError("synthetic failure")]
     failure(http.post(ANALYZE, json=analysis_request()), 500, "AI_ANALYSIS_FAILED")
     assert len(released) == 2  # also after a generation that raised
+
+
+def other_analysis(n):
+    body = analysis_request()
+    body["analysisId"] = f"00000000-0000-4000-8000-{n:012d}"
+    return signed(body)
+
+
+def test_slow_inference_keeps_slot_after_client_gives_up(client):
+    """Slow fake model: the HTTP caller abandons request A (as BE does at its timeout), but A's inference keeps
+    the single slot until it really ends. Same id -> IN_PROGRESS, other ids -> immediate 503, never a queue."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    http, service = client
+    context = service.model.context
+    started, release = threading.Event(), threading.Event()
+    fast, inferences = context._generate, []
+    def slow(prompt, **kwargs):
+        inferences.append(prompt)
+        started.set()
+        assert release.wait(10)
+        return fast(prompt, **kwargs)
+    context._generate = slow
+    first, other = analysis_request(), other_analysis(2)
+    with ThreadPoolExecutor() as pool:
+        abandoned = pool.submit(http.post, ANALYZE, json=first)
+        try:
+            assert started.wait(5)
+            failure(http.post(ANALYZE, json=first), 409, "ANALYSIS_IN_PROGRESS")
+            for _ in range(3):  # consecutive different requests are refused without waiting for the slot
+                begun = time.monotonic()
+                failure(http.post(ANALYZE, json=other), 503, "AI_NOT_READY")
+                assert time.monotonic() - begun < 2
+            assert len(inferences) == 1
+            assert service.inference_lock.locked()
+        finally:
+            release.set()
+        assert abandoned.result(timeout=10).status_code == 200
+    context._generate = fast
+    replay = http.post(ANALYZE, json=first)  # BE's retry of the same id gets the stored result
+    assert replay.status_code == 200 and replay.json() == abandoned.result().json()
+    assert len(context.calls) == 1
+    assert http.post(ANALYZE, json=other).status_code == 200
+    assert len(context.calls) == 2 and not service.inference_lock.locked()
+
+
+def test_failed_inference_releases_slot_for_next_analysis(client):
+    http, service = client
+    service.model.context.outputs = [RuntimeError("synthetic failure")]
+    failure(http.post(ANALYZE, json=other_analysis(3)), 500, "AI_ANALYSIS_FAILED")
+    assert not service.inference_lock.locked()
+    assert http.post(ANALYZE, json=other_analysis(4)).status_code == 200
