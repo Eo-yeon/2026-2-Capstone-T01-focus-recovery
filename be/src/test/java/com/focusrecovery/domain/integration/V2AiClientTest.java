@@ -30,8 +30,17 @@ class V2AiClientTest {
 		assertThatThrownBy(() -> client("http://127.0.0.1:1", Duration.ofSeconds(1)).compose(input())).isInstanceOf(V2AiException.class).extracting("code").isEqualTo("AI_UNAVAILABLE");
 	}
 	@Test void plaintextComposeServiceHostIsAllowedOnlyForRealCollection() {
-		// real-collection reaches AI at http://ai:8000; the guard must not reject it before any HTTP attempt.
-		assertThatThrownBy(() -> client("http://ai:1", Duration.ofSeconds(1), "real-collection").compose(input())).isInstanceOf(V2AiException.class).extracting("code").isEqualTo("AI_UNAVAILABLE");
+		// The rule itself, without resolving or connecting to the "ai" host (its DNS speed varies per OS/network).
+		String[] real = {"real-collection"};
+		assertThat(V2AiClient.permits(URI.create("http://ai:8000"), real)).isTrue();
+		assertThat(V2AiClient.permits(URI.create("http://ai:8000"), new String[]{"individual-local"})).isFalse();
+		assertThat(V2AiClient.permits(URI.create("http://ai:8000"), new String[]{"real-collection", "test"})).isFalse();
+		assertThat(V2AiClient.permits(URI.create("http://ai:8000"), new String[0])).isFalse();
+		assertThat(V2AiClient.permits(URI.create("http://example.org:8000"), real)).isFalse();
+		for (String allowed : List.of("https://example.org", "http://localhost:8000", "http://127.0.0.1:8000"))
+			for (String[] profiles : List.of(real, new String[]{"individual-local"}, new String[0]))
+				assertThat(V2AiClient.permits(URI.create(allowed), profiles)).as(allowed).isTrue();
+		// Blocked targets fail inside the client before any network attempt.
 		assertThatThrownBy(() -> client("http://ai:1", Duration.ofSeconds(1), "individual-local").compose(input())).isInstanceOf(V2AiException.class).extracting("code").isEqualTo("AI_NOT_READY");
 		assertThatThrownBy(() -> client("http://ai:1", Duration.ofSeconds(1), "real-collection", "test").compose(input())).isInstanceOf(V2AiException.class).extracting("code").isEqualTo("AI_NOT_READY");
 		assertThatThrownBy(() -> client("http://example.org:1", Duration.ofSeconds(1), "real-collection").compose(input())).isInstanceOf(V2AiException.class).extracting("code").isEqualTo("AI_NOT_READY");

@@ -82,10 +82,7 @@ public class V2AiClient {
 	}
 	private JsonNode post(String path, String payload) {
 		var target = ai.baseUrl().resolve(path);
-        if (serviceToken.length() < 32 || !("https".equals(target.getScheme()) || "http".equals(target.getScheme()) &&
-            (Set.of("localhost","127.0.0.1").contains(target.getHost())
-                // Same trust boundary as RetractionDispatcher: plaintext only to the private compose service.
-                || Arrays.equals(environment.getActiveProfiles(), new String[]{"real-collection"}) && "ai".equals(target.getHost()))))
+        if (serviceToken.length() < 32 || !permits(target, environment.getActiveProfiles()))
             throw new V2AiException("AI_NOT_READY", true);
         HttpRequest request = HttpRequest.newBuilder(ai.baseUrl().resolve(path)).timeout(dispatch.responseTimeout())
 			.header("Content-Type", "application/json").header("Authorization", "Bearer " + serviceToken).POST(HttpRequest.BodyPublishers.ofString(payload)).build();
@@ -104,6 +101,13 @@ public class V2AiClient {
 		} catch (TimeoutException e) { pending.cancel(true); throw new V2AiException("AI_TIMEOUT", true);
 		} catch (InterruptedException e) { pending.cancel(true); Thread.currentThread().interrupt(); throw new V2AiException("AI_UNAVAILABLE", true);
 		} catch (ExecutionException e) { throw new V2AiException(e.getCause() instanceof HttpTimeoutException ? "AI_TIMEOUT" : "AI_UNAVAILABLE", true); }
+	}
+	// Checked before any DNS lookup or connection, so the rule is testable without reaching the host.
+	public static boolean permits(java.net.URI target, String[] activeProfiles) {
+		return "https".equals(target.getScheme()) || "http".equals(target.getScheme()) &&
+			(Set.of("localhost","127.0.0.1").contains(target.getHost())
+				// Same trust boundary as RetractionDispatcher: plaintext only to the private compose service.
+				|| Arrays.equals(activeProfiles, new String[]{"real-collection"}) && "ai".equals(target.getHost()));
 	}
 	private static void fields(JsonNode node, String... names) {
 		require(node != null && node.isObject());
