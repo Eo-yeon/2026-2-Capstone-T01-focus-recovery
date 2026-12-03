@@ -52,6 +52,11 @@ class FakeEmbedding:
         self.cache_generation += 1
 
 
+FAKE_PAGES = (("DIRECT", "The page performs the original document comparison task."),
+              ("JUSTIFIED_DETOUR", "This prerequisite explanation supports comparing the documents."),
+              ("UNRELATED", "No link to the original document comparison is established."))
+
+
 class FakeContext:
     config = SimpleNamespace(version="synthetic-context-mock")
 
@@ -66,14 +71,15 @@ class FakeContext:
                 raise value
             return value
         data = json.loads(prompt)
+        prefix = kwargs.get("assistant_prefix")
+        if prefix:  # Guided regeneration: continue only the current page (label + rationale).
+            position = prefix.count('"position":')
+            label, rationale = FAKE_PAGES[position - 1]
+            return prefix + label + '","rationale":"' + rationale + '"}'
         return json.dumps({"pageResults": [
             {"position": v["position"], "visitId": v["visitId"], "label": label,
              "rationale": rationale}
-            for v, label, rationale in zip(data["visits"],
-                ("DIRECT", "JUSTIFIED_DETOUR", "UNRELATED"),
-                ("The page performs the original document comparison task.",
-                 "This prerequisite explanation supports comparing the documents.",
-                 "No link to the original document comparison is established."))]})
+            for v, (label, rationale) in zip(data["visits"], FAKE_PAGES)]})
 
 
 @pytest.fixture

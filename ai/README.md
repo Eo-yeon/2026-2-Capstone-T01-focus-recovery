@@ -205,7 +205,7 @@ v1은 기존 5방문/확률 API와 학습 파이프라인을 유지합니다. #8
 - v2는 `AI_V2_PROFILE=synthetic-test`와 `AI_V2_ENABLED=1`을 함께 지정해야 동작합니다. 기본/prod 비활성, 운영 활성화 옵션이 아닙니다. 합성 데이터만 사용하세요.
 - DTO는 [공통 Schema](../docs/contracts/v2/v2.schema.json)를 직접 검증합니다. 저장소 실행은 자동 탐색하며 별도 패키징 시 `AI_V2_SCHEMA_PATH`를 지정합니다. Compose는 공통 파일을 read-only mount합니다.
 - 실제 분석은 기존 Qwen3 Embedding cosine과 Qwen3 Context CausalLM의 별도 페이지 프롬프트를 사용합니다. Context 모델이 필요하며 v1 학습 분류기는 사용하지 않습니다. v1이 embedding-only여도 v2에는 Context를 로드합니다.
-- v2 생성 설정: `AI_V2_MAX_NEW_TOKENS=1024`, `AI_V2_INFERENCE_TIMEOUT_SECONDS=60`. 개발 한도이며 timeout은 soft limit입니다. 실제 모델 응답시간/품질을 측정한 운영값이 아닙니다. 기존 v1 Context 설정은 유지합니다.
+- v2 생성 설정: `AI_V2_MAX_NEW_TOKENS=1024`, `AI_V2_INFERENCE_TIMEOUT_SECONDS=60`, 선택 설정 `AI_V2_MAX_CONTENT_CHARS`(기본 미설정 = 본문 전체 전송, 설정 시 페이지 본문을 앞에서 N자만 프롬프트에 넣음, 100~20000). 16GB GPU 로컬 실행에서는 `CONTEXT_USE_4BIT=1`과 `AI_V2_MAX_CONTENT_CHARS=1500` 정도를 함께 쓰면 GPU 메모리 초과(시스템 메모리로 넘침)를 피할 수 있습니다. 개발 한도이며 timeout은 soft limit입니다. 실제 모델 응답시간/품질을 측정한 운영값이 아닙니다. 기존 v1 Context 설정은 유지합니다.
 
 ```sh
 # 저장소 루트: 모델 라이브러리/가중치 없이 Mock API 테스트

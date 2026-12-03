@@ -204,7 +204,7 @@ def test_actual_transformer_generation_adapter_preserves_v1_and_accepts_v2(monke
     from models.context import LocalContextModel, SYSTEM_PROMPT as V1_PROMPT
     from v2.model import SYSTEM_PROMPT as V2_PROMPT
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(no_grad=nullcontext))
-    messages, generations = [], []
+    messages, generations, texts = [], [], []
     class Batch(dict):
         def to(self, device): return self
     class Tokenizer:
@@ -213,6 +213,7 @@ def test_actual_transformer_generation_adapter_preserves_v1_and_accepts_v2(monke
             assert options["enable_thinking"] is False
             return "synthetic tokenized prompt"
         def __call__(self, text, **options):
+            texts.append(text[0])
             return Batch(input_ids=SimpleNamespace(shape=(1, 4)))
         def decode(self, tokens, **options):
             assert tokens == [10, 11]
@@ -230,6 +231,75 @@ def test_actual_transformer_generation_adapter_preserves_v1_and_accepts_v2(monke
     context._generate("v2", max_new_tokens=1024, system_prompt=V2_PROMPT, max_time=1)
     assert messages[-1][0]["content"] == V2_PROMPT
     assert generations[-1]["max_new_tokens"] == 1024 and generations[-1]["max_time"] == 1
+    assert context._generate("v2", system_prompt=V2_PROMPT, max_time=1,
+                             assistant_prefix='{"pre":') == '{"pre":{"synthetic":"model output"}'
+    assert texts[-1] == 'synthetic tokenized prompt{"pre":'  # pre-fill continues the assistant turn
+    assert context._generate("v1") == '{"synthetic":"model output"}' and texts[-1] == "synthetic tokenized prompt"
     context.model.config.max_position_embeddings = 100
     with pytest.raises(ValueError, match="context capacity"):
         context._generate("too long", max_new_tokens=1024, system_prompt=V2_PROMPT, max_time=1)
+
+
+def test_user_prompt_truncates_long_content(monkeypatch):
+    body = analysis_request()
+    body["visits"][0]["content"] = "a" * 5000
+    monkeypatch.setenv("AI_V2_MAX_CONTENT_CHARS", "200")
+    sent = json.loads(user_prompt(body))
+    assert len(sent["visits"][0]["content"]) == 200
+    assert sent["visits"][1]["content"] == body["visits"][1]["content"]
+    assert body["visits"][0]["content"] == "a" * 5000  # request body itself is not mutated
+    monkeypatch.delenv("AI_V2_MAX_CONTENT_CHARS")
+    assert len(json.loads(user_prompt(body))["visits"][0]["content"]) == 5000  # default: full content
+
+
+@pytest.mark.parametrize("value", ["0", "99", "20001", "x"])
+def test_invalid_content_limit_fails_at_startup(monkeypatch, value):
+    monkeypatch.setenv("AI_V2_MAX_CONTENT_CHARS", value)
+    with pytest.raises(ValueError):
+        PageAnalysisModel(FakeEmbedding(), FakeContext())
+
+
+def test_malformed_reply_is_regenerated_page_by_page_with_code_written_skeleton(client):
+    from v2.model import RETRY_NOTE
+    http, service = client
+    body = analysis_request()
+    merged = '{"pageResults":[{"position":1,"position":2}]}'
+    service.model.context.outputs = [merged]
+    response = http.post(ANALYZE, json=body)
+    assert response.status_code == 200
+    calls = service.model.context.calls
+    assert len(calls) == 4 and "assistant_prefix" not in calls[0][1]
+    ids = [v["visitId"] for v in body["visits"]]
+    for k, (_, options) in enumerate(calls[1:], 1):
+        assert options["system_prompt"].endswith(RETRY_NOTE) and merged not in options["system_prompt"]
+        assert options["assistant_prefix"].endswith('{"position":%d,"visitId":"%s","label":"' % (k, ids[k - 1]))
+        assert options["stop_strings"]
+    assert [p["label"] for p in response.json()["pageResults"]] == ["DIRECT", "JUSTIFIED_DETOUR", "UNRELATED"]
+
+
+@pytest.mark.parametrize("continuation", ['FOCUSED","rationale":"x"}', 'DIRECT"}', 'DIRECT","rationale":"unterminated'])
+def test_guided_page_with_invalid_continuation_fails_without_repair(client, continuation):
+    http, service = client
+    body = analysis_request()
+    prefix = '{"pageResults":[{"position":1,"visitId":"%s","label":"' % body["visits"][0]["visitId"]
+    service.model.context.outputs = ["not-json", prefix + continuation]
+    failure(http.post(ANALYZE, json=body), 500, "AI_ANALYSIS_FAILED")
+    assert len(service.model.context.calls) == 2  # stops at the first bad page
+
+
+def test_insufficient_evidence_retry_keeps_refusal_possible(client):
+    http, service = client
+    service.model.context.outputs = ['{"error":"INSUFFICIENT_EVIDENCE"}']
+    assert http.post(ANALYZE, json=analysis_request()).status_code == 200
+    (_, first), (_, second) = service.model.context.calls
+    assert "assistant_prefix" not in second and second["system_prompt"] == first["system_prompt"]
+
+
+def test_gpu_cache_released_after_every_generation(client, monkeypatch):
+    import v2.model as v2_model
+    http, service = client
+    released = []
+    monkeypatch.setattr(v2_model, "release_gpu_memory", lambda: released.append(1))
+    service.model.context.outputs = ["not-json", RuntimeError("synthetic failure")]
+    failure(http.post(ANALYZE, json=analysis_request()), 500, "AI_ANALYSIS_FAILED")
+    assert len(released) == 2  # also after a generation that raised

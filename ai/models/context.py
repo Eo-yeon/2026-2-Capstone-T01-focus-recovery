@@ -254,7 +254,9 @@ class LocalContextModel:
 
     # ------------------------------------------------------------------ 생성 / 파싱
     def _generate(self, user_prompt: str, max_new_tokens: Optional[int] = None, *,
-                  system_prompt: str = SYSTEM_PROMPT, max_time: Optional[float] = None) -> str:
+                  system_prompt: str = SYSTEM_PROMPT, max_time: Optional[float] = None,
+                  assistant_prefix: str = "", stop_strings: Optional[List[str]] = None) -> str:
+        """assistant_prefix is pre-filled as the start of the reply; the returned text includes it."""
         import torch
 
         messages = [
@@ -263,13 +265,15 @@ class LocalContextModel:
         ]
         text = self.tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
-        )
+        ) + assistant_prefix
         inputs = self.tokenizer([text], return_tensors="pt").to(self.model.device)
         if max_time is not None:
             limit = getattr(self.model.config, "max_position_embeddings", None)
             if limit and inputs["input_ids"].shape[1] + (max_new_tokens or self.max_new_tokens) > limit:
                 raise ValueError("v2 prompt exceeds model context capacity")
         generation_options = {"max_time": max_time} if max_time is not None else {}
+        if stop_strings:
+            generation_options.update(stop_strings=stop_strings, tokenizer=self.tokenizer)
         with torch.no_grad():
             output_ids = self.model.generate(
                 **inputs,
@@ -278,7 +282,7 @@ class LocalContextModel:
                 **generation_options,
             )
         new_tokens = output_ids[0][inputs["input_ids"].shape[1]:]
-        return self.tokenizer.decode(new_tokens, skip_special_tokens=True)
+        return assistant_prefix + self.tokenizer.decode(new_tokens, skip_special_tokens=True)
 
     @staticmethod
     def _parse_and_validate(raw: str) -> ContextAnalysisResult:

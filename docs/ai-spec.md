@@ -155,7 +155,7 @@ CompositionRequest/Response, AnalysisRequest/Response, FailureResponse는 [Schem
 - 구성은 모델 독립 size3/stride1. 1~256 방문, sparse sequence, tail 최대2·커서 방문·신규 경계를 검사한다. DB prefix 누락과 진짜 tail identity는 BE 책임이다. AI는 UUID/index를 발급하지 않는다.
 - `PageAnalysisModel`은 기존 Qwen3 임베딩과 `LocalContextModel._generate`의 실제 tokenizer/CausalLM 생성을 사용한다. v1 Context 분석·Classifier는 호출하지 않는다. 최초 목표와 3개 페이지 전체 제목·본문·검색어를 JSON으로 전달한다. cosine 임계값으로 라벨을 정하지 않는다.
 - 임베딩 페이지 텍스트는 `{searchQuery,title,content}` JSON, 목표는 별도 인코딩이다. LRU 키에 입력 형식·모델·세션·실제 텍스트를 포함하며 목표별 점수 캐시는 없다. 검색어는 자신의 방문과만 결합한다.
-- 프롬프트 `page-context-v2-proposed.1`, 라벨 가이드 `page-label-v2-proposed.1`은 코드 내 정의의 개발 버전이다. 기본 모델은 Qwen/Qwen3-Embedding-0.6B와 Qwen/Qwen3-4B이며 응답은 실제 인스턴스 설정을 기록한다. 품질 승인/평가된 버전이 아니다.
+- 프롬프트 `page-context-v2-proposed.2`, 라벨 가이드 `page-label-v2-proposed.1`은 코드 내 정의의 개발 버전이다. 기본 모델은 Qwen/Qwen3-Embedding-0.6B와 Qwen/Qwen3-4B이며 응답은 실제 인스턴스 설정을 기록한다. 품질 승인/평가된 버전이 아니다.
 - LLM JSON의 ID·position·라벨·근거를 검증한다. 부적합 출력만 1회 재생성, 재실패·임베딩 오류·비유한 수치는 500이다. v2는 확률·최종 상태·원문 예외를 반환하지 않는다. 생성1024토큰·추론60초·잠금 대기는 개발 한도이며 생성 timeout은 step 단위 soft limit이다.
 - `V2Service.invalidate_visits`는 v2 Registry 전체·공유 임베딩 캐시를 비우고 generation으로 늦은 저장을 막는 내부 격리 hook이다. v1 Registry·학습 Context JSONL·외부 사본 회수와 메모리 보안 삭제는 미구현이다. BE 외부 회수 API와 연결되지 않았으며 삭제 완료를 반환하지 않는다.
 - AI 테스트 220건 통과. 실제 모델 스모크 preflight는 의존성·로컬 가중치 부재로 SKIPPED다. 실제 모델 로드·추론·정확도·우회 판단 품질은 미검증이다.
