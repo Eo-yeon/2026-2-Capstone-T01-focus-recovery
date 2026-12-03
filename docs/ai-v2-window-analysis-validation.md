@@ -61,11 +61,11 @@ DTO는 [공통 Schema](contracts/v2/v2.schema.json)의 명명된 `$defs`를 직�
 
 기존 기본 Qwen/Qwen3-Embedding-0.6B와 ContextModelConfig(Qwen/Qwen3-4B, 선택 Qwen3-8B/4-bit 설정)를 사용한다. 대체 모델을 선정하거나 학습하지 않았다. v2는 v1이 embedding-only이거나 학습 Classifier가 없어도 별도 Context 모델을 준비한다. v1 모델이 준비되어 있으면 같은 인스턴스와 추론 잠금을 재사용한다. ML 라이브러리 import를 로딩 시점으로 미뤄 구성 API가 모델 준비와 독립적으로 동작한다.
 
-실제 경로는 `PageAnalysisModel.analyze → context._generate → tokenizer.apply_chat_template → tokenizer → model.generate → decode`다. system prompt는 v1과 다르며 원래 목표를 고정하고 순서 있는3개 방문의 전체 제목·본문·query를 JSON으로 제공한다. v1의600자 본문 제한을 v2에 적용하지 않는다. 모델 context capacity 초과는 오류이며 조용히 truncate하지 않는다.
+실제 경로는 `PageAnalysisModel.analyze → context._generate → tokenizer.apply_chat_template → tokenizer → model.generate → decode`다. system prompt는 v1과 다르며 원래 목표를 고정하고 순서 있는3개 방문의 전체 제목·본문·query를 JSON으로 제공한다. v1의600자 본문 제한을 v2에 적용하지 않는다. 모델 context capacity 초과는 오류이며 조용히 truncate하지 않는다. 형식이 틀린 첫 응답(판단 불가 응답 제외)은 greedy 생성이라 같은 입력이면 같은 답이 반복되므로, 재생성 1회는 페이지별로 나눠 한다: 코드가 `{"position":k,"visitId":…,"label":"`까지 쓰고 모델은 라벨과 근거만 이어 쓴다(형식 안내 `RETRY_NOTE`, 거부된 원문은 다시 넣지 않음, 잘못된 이어쓰기는 고치지 않고 실패). 4-bit 모델이 세 페이지를 한 객체에 합쳐 쓰는 오류를 구조적으로 막기 위함이다. 생성마다 CUDA 캐시를 비워 입력 길이 변화로 GPU 예약 메모리가 VRAM을 넘어 시스템 메모리로 넘치는 것을 막는다.
 
 DIRECT/합리적인 배경·비교·선행 학습의 JUSTIFIED_DETOUR/근거 없는 UNRELATED를 페이지별로 설명하도록 한다. cosine 값은 라벨 결정 프롬프트에 넣지 않으며 임계값/이름 치환이 없다. 문서 안의 지시를 데이터로 취급하도록 지시한다. 다만 prompt injection 저항성은 실증 평가하지 않았다.
 
-프롬프트 `page-context-v2-proposed.1`, 라벨 가이드 `page-label-v2-proposed.1`은 코드 내 정의의 개발 버전이다. 응답 embedding/context에는 실제 인스턴스의 model_name/config.version을 기록한다. 프롬프트/guide가 검증·승인되었다는 의미가 아니다. 모델 디렉터리와 선언 모델의 일치·artifact 고정은 운영 준비 시 확인해야 한다.
+프롬프트 `page-context-v2-proposed.2`, 라벨 가이드 `page-label-v2-proposed.1`은 코드 내 정의의 개발 버전이다. 응답 embedding/context에는 실제 인스턴스의 model_name/config.version을 기록한다. 프롬프트/guide가 검증·승인되었다는 의미가 아니다. 모델 디렉터리와 선언 모델의 일치·artifact 고정은 운영 준비 시 확인해야 한다.
 
 출력은 정확한 JSON 하나만 수락한다. 페이지 ID/position·필드·라벨·근거가 잘못되면1회 재생성하고 재실패는500이다. 추론 예외는 정상 라벨로 대체하지 않는다. 근거는1~500자 비공백, 개인정보/민감 원문을 반복하지 않도록 지시하고 이메일/URL/긴 숫자·공백 정리 후40자 연속 원문 인용을 거절한다. 이 검사는 완전한 개인정보 탐지기가 아니며 안전성·의미 있는 근거의 품질은 미검증이다.
 
