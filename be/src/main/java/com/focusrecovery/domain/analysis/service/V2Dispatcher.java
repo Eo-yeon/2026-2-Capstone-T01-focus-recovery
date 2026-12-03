@@ -26,6 +26,7 @@ import tools.jackson.databind.json.JsonMapper;
 public class V2Dispatcher {
 	private static final Logger log = LoggerFactory.getLogger(V2Dispatcher.class);
 	private static final PageRequest BATCH = PageRequest.of(0, 100);
+	private static final java.util.Set<String> STILL_PROCESSING = java.util.Set.of("AI_TIMEOUT", "ANALYSIS_IN_PROGRESS", "AI_NOT_READY");
 	private final V2StorageGate gate;
 	private final V2DispatchProperties properties;
 	private final WorkSessionRepository sessions;
@@ -80,12 +81,22 @@ public class V2Dispatcher {
 		isolate(() -> {
 			var claim = analyses.claim(sessionId, analysisId);
 			if (claim == null) return;
-			try {
-				var input = mapper.readValue(claim.inputSnapshot(), V2AnalysisInput.class);
-				analyses.complete(sessionId, analysisId, claim.token(), ai.analyze(input));
-			} catch (V2AiException e) {
-				// Analysis failures are terminal; even a timeout must not start another model inference.
-				analyses.fail(sessionId, analysisId, claim.token(), e.code());
+			var input = mapper.readValue(claim.inputSnapshot(), V2AnalysisInput.class);
+			for (int attempt = 1; ; attempt++) {
+				try {
+					analyses.complete(sessionId, analysisId, claim.token(), ai.analyze(input));
+					return;
+				} catch (V2AiException e) {
+					// Other failures are terminal. These mean the AI may still be inferring (or is busy), so the same
+					// analysisId/snapshot is polled while this slot stays held; a finished run replays its stored result.
+					if (!STILL_PROCESSING.contains(e.code()) || attempt >= properties.analysisMaxAttempts()) {
+						analyses.fail(sessionId, analysisId, claim.token(), e.code());
+						return;
+					}
+				}
+				try { Thread.sleep(properties.analysisRetryInterval()); }
+				catch (InterruptedException e) { Thread.currentThread().interrupt(); return; } // lease recovery finishes it
+				analyses.renew(sessionId, analysisId, claim.token());
 			}
 		});
 	}

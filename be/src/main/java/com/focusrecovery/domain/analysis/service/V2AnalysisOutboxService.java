@@ -104,6 +104,13 @@ public class V2AnalysisOutboxService {
 		analysis.finish(AiAnalysisOutcome.failed(code), now());
 		task.terminal("FAILED", code, now());
 	}
+	// 같은 claim으로 같은 analysisId를 다시 요청하기 전에 소유권을 확인하고 lease를 연장한다.
+	@Transactional
+	public void renew(UUID sessionId, UUID analysisId, UUID token) {
+		WorkSession session = session(sessionId); AnalysisOutbox task = task(sessionId, analysisId);
+		valid(session, task, analysis(analysisId)); owned(task, token);
+		task.renew(now(), dispatch.lease());
+	}
 	// 중단된 RUNNING은 FAILED로 확정한다. AI를 다시 호출하지 않는다.
 	@Transactional
 	public void recover(UUID sessionId, UUID analysisId) {

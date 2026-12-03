@@ -58,6 +58,7 @@ public class AnalysisOutbox implements Persistable<UUID> {
 		processingStatus = "RUNNING"; startedAt = now; leaseUntil = now.plus(lease);
 		claimToken = UUID.randomUUID(); return claimToken;
 	}
+	public void renew(Instant now, java.time.Duration lease) { leaseUntil = now.plus(lease); }
 	public void terminal(String status, String error, Instant now) {
 		processingStatus = status; errorCode = error; completedAt = now; claimToken = null; leaseUntil = null;
 	}
