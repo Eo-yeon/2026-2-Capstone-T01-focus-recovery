@@ -123,9 +123,11 @@ class V2Service:
             if kind == "compose":
                 response = compose(body)
             else:
-                # Bounded queue wait. generate(max_time) is a soft per-step timeout.
-                if not self.inference_lock.acquire(timeout=model.timeout_seconds):
-                    raise V2Error(500, "AI_ANALYSIS_FAILED")
+                # One inference slot and no waiting queue: a busy model answers 503 at once and BE polls later.
+                # The slot is released only when inference itself ends (generation cannot be cancelled safely),
+                # never because the HTTP client timed out or disconnected. generate(max_time) stays a soft limit.
+                if not self.inference_lock.acquire(blocking=False):
+                    raise V2Error(503, "AI_NOT_READY")
                 try:
                     with self.lock:
                         self._privacy_check(body)
