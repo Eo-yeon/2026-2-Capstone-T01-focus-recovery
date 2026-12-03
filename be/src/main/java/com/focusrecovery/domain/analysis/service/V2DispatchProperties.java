@@ -12,12 +12,15 @@ public record V2DispatchProperties(
 	@DefaultValue("180s") Duration lease,
 	@DefaultValue("15s") Duration commitMargin,
 	@DefaultValue("1s") Duration retryBackoff,
-	@DefaultValue("2") int workers
+	@DefaultValue("2") int workers,
+	// BE 인스턴스 하나에서 동시에 진행 중인 분석 HTTP 요청 수. workers 이하여야 composition 몫의 worker가 남는다.
+	@DefaultValue("2") int analysisConcurrency
 ) {
 	public V2DispatchProperties {
 		if (responseTimeout.isNegative() || responseTimeout.isZero() || commitMargin.isNegative()
 			|| lease.compareTo(responseTimeout.plus(commitMargin)) <= 0
-			|| retryBackoff.isNegative() || workers < 1 || workers > 16)
+			|| retryBackoff.isNegative() || workers < 1 || workers > 16
+			|| analysisConcurrency < 1 || analysisConcurrency > workers)
 			throw new IllegalArgumentException("v2 dispatch timeout/lease/resource limits are inconsistent");
 	}
 }
