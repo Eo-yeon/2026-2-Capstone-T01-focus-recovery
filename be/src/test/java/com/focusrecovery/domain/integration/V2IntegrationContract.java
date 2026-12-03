@@ -184,7 +184,8 @@ abstract class V2IntegrationContract {
 		AI.handler = (path, body) -> new MockV2AiServer.Reply(503, "{\"apiContractVersion\":2,\"code\":\"AI_NOT_READY\"}");
 		analyzeNow(w2); assertThat(snapshotStatus().currentDecision().decisionStatus()).isEqualTo("FAILED");
 		assertThat(snapshotStatus().alert()).isNull(); assertThat(states.findByIdWindowIdOrderByIdStateVersionDesc(w2.getWindowId())).isEmpty();
-		dispatcher.runAnalysis(session, analysis(w2).getAnalysisId()); assertThat(AI.analysisCalls.get()).isEqualTo(2);
+		// AI_NOT_READY (also "model busy") is polled up to analysis-max-attempts=4, then terminal: a re-run sends nothing.
+		dispatcher.runAnalysis(session, analysis(w2).getAnalysisId()); assertThat(AI.analysisCalls.get()).isEqualTo(1 + 4);
 	}
 	@ParameterizedTest @ValueSource(strings={"version", "hash", "id", "missing", "extra", "position", "duplicate", "reverse", "label", "score", "score-type", "rationale", "model", "timestamp", "calendar", "uuid-case"})
 	void malformedAnalysisIsNeverPersisted(String mutation) {
