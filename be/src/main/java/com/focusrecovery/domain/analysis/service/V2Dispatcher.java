@@ -2,6 +2,7 @@ package com.focusrecovery.domain.analysis.service;
 
 import java.time.Clock;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -38,6 +39,7 @@ public class V2Dispatcher {
 	private final TaskExecutor executor;
 	private final JsonMapper mapper;
 	private final Clock clock;
+	private final Semaphore analysisSlots;
 	private boolean analysisFirst;
 	public V2Dispatcher(V2StorageGate gate, V2DispatchProperties properties, WorkSessionRepository sessions,
 		ComposeRequestRepository composeJobs, AnalysisOutboxRepository analysisJobs, AnalysisWindowRepository windows,
@@ -46,6 +48,7 @@ public class V2Dispatcher {
 		this.gate = gate; this.properties = properties; this.sessions = sessions; this.composeJobs = composeJobs;
 		this.analysisJobs = analysisJobs; this.windows = windows; this.compositions = compositions; this.analyses = analyses;
 		this.decisions = decisions; this.ai = ai; this.executor = executor; this.mapper = mapper; this.clock = clock;
+		this.analysisSlots = new Semaphore(properties.analysisConcurrency());
 	}
 	@Scheduled(fixedDelayString = "${focus-recovery.v2.dispatch.interval:1s}", initialDelayString = "${focus-recovery.v2.dispatch.interval:1s}")
 	public void dispatch() {
@@ -91,11 +94,15 @@ public class V2Dispatcher {
 			submit(() -> runComposition(job.getSessionId(), job.getComposeRequestId()));
 	}
 	private void submitAnalyses() {
-		for (var task : analysisJobs.findByProcessingStatusOrderByRequestedAt("PENDING", BATCH))
-			submit(() -> runAnalysis(task.getSessionId(), task.getAnalysisId()));
+		for (var task : analysisJobs.findByProcessingStatusOrderByRequestedAt("PENDING", BATCH)) {
+			// Non-blocking: when all slots are busy the rest stay PENDING, so no worker waits and compositions keep running.
+			if (!analysisSlots.tryAcquire()) return;
+			Runnable work = () -> { try { runAnalysis(task.getSessionId(), task.getAnalysisId()); } finally { analysisSlots.release(); } };
+			if (!submit(work)) analysisSlots.release();
+		}
 	}
-	private void submit(Runnable work) {
-		try { executor.execute(work); } catch (TaskRejectedException e) { /* durable PENDING remains unclaimed */ }
+	private boolean submit(Runnable work) {
+		try { executor.execute(work); return true; } catch (TaskRejectedException e) { return false; /* durable PENDING remains unclaimed */ }
 	}
 	private static void isolate(Runnable work) {
 		try { work.run(); } catch (RuntimeException e) {
