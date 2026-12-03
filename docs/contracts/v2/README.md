@@ -159,8 +159,8 @@ Canonical fingerprint: fingerprint 필드를 제외한 요청 객체, 또는 상
 | BE404 | SESSION_NOT_FOUND/VISIT_NOT_FOUND/WINDOW_NOT_FOUND | 다른 소속도404, ID를 다른 세션으로 재사용 금지 |
 | BE409 | VISIT_ID_CONFLICT/VISIT_SEQUENCE_CONFLICT/VISIT_SEQUENCE_OUT_OF_ORDER/BEHAVIOR_VERSION_CONFLICT/BEHAVIOR_COUNTER_DECREASED/SESSION_ENDED/FAILURE_ID_CONFLICT/RETRACTION_ID_CONFLICT | 원본 보존·수동확인; SESSION_ENDED는 데이터ACK 아님 |
 | AI409 | COMPOSE_ID_CONFLICT/ANALYSIS_ID_CONFLICT | 동일ID 다른payload, 자동재시도 금지 |
-| AI409 | COMPOSE_IN_PROGRESS/ANALYSIS_IN_PROGRESS | 진행중, 구성만 승인된 bounded backoff. 현행BE 자동 분석 재시도 없음 |
-| AI500/503 | AI_COMPOSITION_FAILED/AI_ANALYSIS_FAILED/AI_NOT_READY | 구성job은 같은ID·body로 bounded retry, 분석실패는 기존 실패보존. 정상라벨 대체 금지 |
+| AI409 | COMPOSE_IN_PROGRESS/ANALYSIS_IN_PROGRESS | 진행중. 구성은 bounded backoff, 분석은 같은 analysisId·snapshot으로 analysis-max-attempts회까지 analysis-retry-interval 간격 재요청(처리 자리 유지) |
+| AI500/503 | AI_COMPOSITION_FAILED/AI_ANALYSIS_FAILED/AI_NOT_READY | 구성job은 같은ID·body로 bounded retry. 분석 AI_NOT_READY(모델 미준비·추론 자리 사용 중, 대기열 없음)와 BE AI_TIMEOUT은 위 분석 재요청 대상, AI_ANALYSIS_FAILED는 기존 실패보존. 정상라벨 대체 금지 |
 | BE 내부 job/조회 code | COMPOSE_CURSOR_CONFLICT/COMPOSE_INPUT_MISMATCH | 커서/입력 바뀐 응답 미적용, 현재값으로 새job, 기존 snapshot 감사·원문회수 고려 |
 | BE 내부 분석실패/조회 code | AI_TIMEOUT/AI_UNAVAILABLE/AI_INVALID_RESPONSE/ANALYSIS_QUEUE_FULL/ANALYSIS_INTERNAL_ERROR/ANALYSIS_NOT_STARTED/ANALYSIS_INTERRUPTED | 실패상태/last error, finalState=null. 늦은 응답이 확정실패 덮기 금지 |
 | BE 조회 INVALIDATED/회수충돌409 | PRIVACY_RETRACTED | 분석·표시·재수집 차단, 원문 회수 완료 전 격리 |
